@@ -8,7 +8,7 @@ Android app for a camera smartwatch (built for the VP39, Android 11). It takes s
 2. Hold the watch close over the top-left of the page and tap **Start**.
 3. Sweep slowly across the page in an S (across, down a bit, back across), going a little past the paper's edges. About once a second the watch keeps the sharpest view as a photo and ticks. The preview on the right shows the photos being joined into one page; the status shows how many are joined. A red outline means the view is too blurry: slow down.
 4. When the preview shows the whole page, tap **Done**.
-5. The watch joins the photos into one sheet, finds the paper's edges, straightens it and evens the lighting. The sheet is saved to *Pictures/WatchScan* and sent to Claude (plus any photos that couldn't be joined). The answer appears on screen; **Read aloud** speaks it.
+5. The watch joins the photos into one sheet, finds the paper's edges, straightens it and evens the lighting. The sheet is saved to *Pictures/WatchScan* and sent to Claude (plus any photos that couldn't be joined). The answer appears on screen. **Double-tap** the answer to start the next scan straight away.
 
 Tips: good light helps most. Keep the text crisp on screen, and overlap each pass of the S with the previous one.
 
@@ -18,6 +18,7 @@ Each photo is matched against recent and nearby photos. A link between two photo
 
 ## Settings (⚙)
 
+- **Upside down:** flips the whole app for wearing the watch the other way round.
 - **Model:** Sonnet 5.5 (fast, default) or Opus 5.5 (stronger on hard questions).
 - **Camera:** back/front, for watches with a rotating camera.
 - **Detail:** normal (1920×1440 frames) or high (2560×1920, slower).

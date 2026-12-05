@@ -15,7 +15,6 @@ import android.os.Environment
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.MediaStore
-import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.util.Size
 import android.util.TypedValue
@@ -109,8 +108,6 @@ class MainActivity : ComponentActivity() {
     private var yBuf: ByteArray? = null
     private var qrDetector: QRCodeDetector? = null
     private var qrCounter = 0
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
     private var lastAnswer = ""
     private var cvOk = false
 
@@ -134,6 +131,7 @@ class MainActivity : ComponentActivity() {
     private var lastDebugMs = 0L
     private var procCount = 0
     private val saveScans get() = prefs.getBoolean("save", true)
+    private val flipped get() = prefs.getBoolean("flipped", false)
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -151,7 +149,6 @@ class MainActivity : ComponentActivity() {
         qrDetector = QRCodeDetector()
         Updater.cleanUp(this)
         checkForUpdate(quiet = true)
-        tts = TextToSpeech(this) { st -> ttsReady = st == TextToSpeech.SUCCESS }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = onBack()
@@ -169,7 +166,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        tts?.shutdown()
         analyzerExec.shutdown()
         workExec.shutdown()
         stitchExec.shutdown()
@@ -236,11 +232,26 @@ class MainActivity : ComponentActivity() {
         }
         ansBox.addView(answerText)
         val ansButtons = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14f), 0, 0) }
-        ansButtons.addView(makeButton("🔊 Read aloud") { speak() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) })
         ansButtons.addView(makeButton("Show scan") { showScanFromAnswer() }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) })
         ansButtons.addView(makeButton("New scan") { restart() }, LinearLayout.LayoutParams(-1, -2))
         ansBox.addView(ansButtons)
+        ansBox.addView(TextView(this).apply {
+            text = "Double-tap to scan again"
+            setTextColor(Color.GRAY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10f), 0, 0)
+        })
         answerPanel.addView(ansBox)
+        // Double-tap anywhere on the answer: start a new capture right away (scrolling still works).
+        val doubleTap = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+                if (mode == Mode.ANSWER) { restart(); startScan() }
+                return true
+            }
+        })
+        answerPanel.setOnTouchListener { _, ev -> doubleTap.onTouchEvent(ev); false }
+        answerText.setOnTouchListener { _, ev -> doubleTap.onTouchEvent(ev); false }
         root.addView(answerPanel, FrameLayout.LayoutParams(-1, -1))
 
         // Settings panel
@@ -252,7 +263,52 @@ class MainActivity : ComponentActivity() {
         settingsPanel.addView(settingsBox)
         root.addView(settingsPanel, FrameLayout.LayoutParams(-1, -1))
 
+        // Short messages, drawn inside the app so they follow the upside-down setting.
+        messageView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { cornerRadius = dp(14f).toFloat(); setColor(Color.argb(230, 50, 50, 55)) }
+            setPadding(dp(14f), dp(8f), dp(14f), dp(8f))
+            visibility = View.GONE
+        }
+        root.addView(messageView, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { leftMargin = dp(24f); rightMargin = dp(24f) })
+        rootView = root
         setContentView(root)
+        applyFlip()
+    }
+
+    private lateinit var messageView: TextView
+    private lateinit var rootView: FrameLayout
+    private val hideMessage = Runnable { messageView.visibility = View.GONE }
+
+    /**
+     * Upside-down mode for wearing the watch the other way round: asks Android to turn the
+     * whole screen 180 degrees (pop-ups and the camera follow). If this watch won't rotate
+     * its display, the app turns its own view instead.
+     */
+    private fun applyFlip() {
+        requestedOrientation = if (flipped) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        rootView.rotation = 0f
+        rootView.postDelayed({
+            @Suppress("DEPRECATION")
+            val rot = windowManager.defaultDisplay.rotation
+            rootView.rotation = if (flipped && rot != android.view.Surface.ROTATION_180) 180f else 0f
+            updateCameraRotation()
+        }, 700)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateCameraRotation()
+    }
+
+    private var analysisUseCase: ImageAnalysis? = null
+
+    private fun updateCameraRotation() {
+        @Suppress("DEPRECATION")
+        analysisUseCase?.targetRotation = windowManager.defaultDisplay.rotation
     }
 
     private fun rebuildSettings() {
@@ -265,6 +321,9 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(10f))
         })
+        settingsBox.addView(makeButton("Upside down: " + if (flipped) "on" else "off") {
+            prefs.edit().putBoolean("flipped", !flipped).apply(); rebuildSettings(); applyFlip()
+        }, lp())
         settingsBox.addView(makeButton("Update app (now build ${Updater.currentBuild(this)})") { checkForUpdate(quiet = false) }, lp())
         settingsBox.addView(makeButton("Scan API key QR") { toggleSettings(); enterMode(Mode.KEY_QR) }, lp())
         settingsBox.addView(makeButton("Type API key") { typeKey() }, lp())
@@ -414,7 +473,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toast(s: String) = runOnUiThread {
-        android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show()
+        messageView.text = s
+        messageView.visibility = View.VISIBLE
+        messageView.removeCallbacks(hideMessage)
+        messageView.postDelayed(hideMessage, 2600)
     }
 
     /** Ask the camera to focus (and meter) on the centre of the view. */
@@ -496,7 +558,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restart() {
-        tts?.stop()
         val e = engine
         engine = null
         val st = stitcher
@@ -608,11 +669,6 @@ class MainActivity : ComponentActivity() {
         bottomBar.visibility = View.GONE
     }
 
-    private fun speak() {
-        if (!ttsReady) { answerText.append("\n\n(Text-to-speech isn't available on this watch.)"); return }
-        tts?.speak(lastAnswer, TextToSpeech.QUEUE_FLUSH, null, "answer")
-    }
-
     private fun saveJpeg(bytes: ByteArray) {
         val name = "scan_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".jpg"
         if (Build.VERSION.SDK_INT < 29) {
@@ -690,7 +746,10 @@ class MainActivity : ComponentActivity() {
         // Prefer a fast, fixed frame rate: it caps the exposure time, which cuts motion blur.
         val fast: Range<Int>? = fpsRanges?.filter { it.lower >= 20 }?.maxWithOrNull(compareBy<Range<Int>>({ it.lower }, { -it.upper }))
         if (fast != null) ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fast)
+        @Suppress("DEPRECATION")
+        builder.setTargetRotation(windowManager.defaultDisplay.rotation)
         val analysis = builder.build()
+        analysisUseCase = analysis
         analysis.setAnalyzer(analyzerExec) { img ->
             try { analyze(img) } catch (t: Throwable) { setStatus("Error: ${t.message}") } finally { img.close() }
         }
