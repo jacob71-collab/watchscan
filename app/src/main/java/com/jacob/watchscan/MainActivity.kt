@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var engine: SnapshotCollector? = null
     @Volatile private var stitcher: StitchEngine? = null
     @Volatile private var joined = 0
+    @Volatile private var coveredStreak = 0
     @Volatile private var coverageText = ""
     @Volatile private var pageFound = false
     @Volatile private var missingPct = 100
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
     private var procCount = 0
     private val saveScans get() = prefs.getBoolean("save", true)
     private val flipped get() = prefs.getBoolean("flipped", false)
+    private val autoFinish get() = prefs.getBoolean("auto_finish", true)
 
     // ---------------------------------------------------------------- lifecycle
 
@@ -321,6 +323,9 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(10f))
         })
+        settingsBox.addView(makeButton("Finish automatically: " + if (autoFinish) "on" else "off") {
+            prefs.edit().putBoolean("auto_finish", !autoFinish).apply(); rebuildSettings()
+        }, lp())
         settingsBox.addView(makeButton("Upside down: " + if (flipped) "on" else "off") {
             prefs.edit().putBoolean("flipped", !flipped).apply(); rebuildSettings(); applyFlip()
         }, lp())
@@ -579,7 +584,7 @@ class MainActivity : ComponentActivity() {
         engine = SnapshotCollector()
         stitcher = StitchEngine()
         joined = 0
-        coverageText = ""; pageFound = false; missingPct = 100
+        coverageText = ""; pageFound = false; missingPct = 100; coveredStreak = 0
         runOnUiThread { scanView.clearOverlays() }
         enterMode(Mode.SWEEP)
     }
@@ -841,6 +846,16 @@ class MainActivity : ComponentActivity() {
                                                     coverageText = if (cov.pageFound) "page ${cov.goodPct}% good \u00b7 ${cov.missingPct}% missing"
                                                         else "edges not all seen yet"
                                                     pageFound = cov.pageFound; missingPct = cov.missingPct + cov.weakPct / 2
+                                                    // Finish by itself once the page is well covered (two updates in a row, to be sure).
+                                                    val covered = cov.pageFound && cov.goodPct >= 90 && cov.missingPct <= 1 && st.count >= 6
+                                                    coveredStreak = if (covered) coveredStreak + 1 else 0
+                                                    if (autoFinish && coveredStreak >= 2) runOnUiThread {
+                                                        if (mode == Mode.SWEEP && stitcher === st) {
+                                                            vibrate(250)
+                                                            toast("Page covered \u2014 finishing")
+                                                            finishScan()
+                                                        }
+                                                    }
                                                     val b = Bitmap.createBitmap(cov.rgb.cols(), cov.rgb.rows(), Bitmap.Config.ARGB_8888)
                                                     Utils.matToBitmap(cov.rgb, b); cov.rgb.release()
                                                     runOnUiThread { if (mode == Mode.SWEEP) scanView.setMosaic(b) }
@@ -933,7 +948,7 @@ class MainActivity : ComponentActivity() {
             info.count == 0 -> "Start at a corner of the page, then sweep slowly in an S"
             !pageFound -> "Sweep in an S, a little past the paper's edges (tap screen for a big map)"
             missingPct > 5 -> "Sweep over the red and yellow areas on the map (tap screen to enlarge)"
-            else -> "Page covered \u2014 tap Done"
+            else -> if (autoFinish) "Page covered \u2014 finishing\u2026" else "Page covered \u2014 tap Done"
         }
         if (info.newSnap != null) vibrate(15)
         runOnUiThread {
